@@ -1,0 +1,12 @@
+node_modules/
+frontend/dist/
+backend/data/tmp/
+backend/data/dossiers/
+data/
+hs_err_pid*.log
+.env
+.env.local
+*.log
+.DS_Store
+rh-ui/target/
+rh-java/bin/
