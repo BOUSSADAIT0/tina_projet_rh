@@ -1,0 +1,17 @@
+node_modules
+frontend/node_modules
+frontend/dist
+backend/node_modules
+backend/data/dossiers
+backend/data/tmp
+.git
+.cursor
+*.log
+data/airflow/logs
+data/dbt/target
+data/dbt/dbt_packages
+data/lake/bronze
+data/lake/silver
+.env
+backend/.env
+docker.env

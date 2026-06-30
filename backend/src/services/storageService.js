@@ -1,111 +1,113 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import crypto from 'crypto';
+import { DATA_DIR, DOSSIERS_DIR, TMP_DIR, LEGACY_DOSSIERS_DIRS } from './storage/paths.js';
+import {
+  slug,
+  slugEtape,
+  buildObjectKey,
+  defaultEmployeeFolder,
+  employeeFolderPrefix,
+  safeFilename,
+  prefixForFolder,
+} from './storage/objectKeys.js';
+import { getStorage, getStorageBackend } from './storage/storageProvider.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BACKEND_ROOT = path.resolve(__dirname, '../..');
-const REPO_ROOT = path.resolve(BACKEND_ROOT, '..');
-export const DATA_DIR = path.join(BACKEND_ROOT, 'data');
-export const DOSSIERS_DIR = path.join(DATA_DIR, 'dossiers');
+export { slug, slugEtape, DATA_DIR, DOSSIERS_DIR };
 
-const LEGACY_DOSSIERS_DIRS = [
-  DOSSIERS_DIR,
-  path.join(REPO_ROOT, 'rh-ui', 'data', 'dossiers'),
-  path.join(REPO_ROOT, 'data', 'dossiers'),
-];
-
-export function slug(s) {
-  if (s == null) return 'INCONNU';
-  let x = String(s).trim().toUpperCase();
-  x = x.replace(/[^A-Z0-9]+/g, '_');
-  x = x.replace(/^_+|_+$/g, '');
-  if (!x) x = 'INCONNU';
-  return x;
+async function resolveEmployeeFolder(emp) {
+  const storage = getStorage();
+  const prefix = employeeFolderPrefix(emp.id);
+  const existing = await storage.findFolderIn('dossiers', prefix);
+  return existing || defaultEmployeeFolder(emp);
 }
 
-export function slugEtape(etape) {
-  if (!etape || !String(etape).trim()) return 'ETAPE_INCONNUE';
-  return String(etape).trim();
-}
-
-export function findExistingDossierFolder(emp) {
-  const prefix = `DOSSIER_${String(emp.id).padStart(4, '0')}_`;
-  for (const root of LEGACY_DOSSIERS_DIRS) {
-    if (!fs.existsSync(root)) continue;
-    const match = fs.readdirSync(root).find((d) => d.startsWith(prefix));
-    if (match) return path.join(root, match);
+export async function dossierPersonne(emp) {
+  const folder = await resolveEmployeeFolder(emp);
+  const storage = getStorage();
+  if (storage.backend === 'local') {
+    const dir = path.join(DOSSIERS_DIR, folder);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
   }
-  return null;
+  return prefixForFolder(folder);
 }
 
-export function dossierPersonne(emp) {
-  const existing = findExistingDossierFolder(emp);
-  if (existing) return existing;
-
-  const folder = `DOSSIER_${String(emp.id).padStart(4, '0')}_${slug(`${emp.prenom}_${emp.nom}`)}`;
-  const dir = path.join(DOSSIERS_DIR, folder);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+export async function dossierEtape(emp, etape) {
+  const folder = await resolveEmployeeFolder(emp);
+  const keyPrefix = buildObjectKey(folder, [slugEtape(etape)]);
+  const storage = getStorage();
+  if (storage.backend === 'local') {
+    const dir = path.join(DOSSIERS_DIR, folder, slugEtape(etape));
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  return `${keyPrefix}/`;
 }
 
-export function dossierEtape(emp, etape) {
-  const base = dossierPersonne(emp);
-  const dir = path.join(base, slugEtape(etape));
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+function isDocumentFile(name) {
+  return name !== 'commentaire.txt' && !name.endsWith('.eml');
 }
 
-export function copierDocument(emp, etape, sourcePath, originalName) {
-  const dir = dossierEtape(emp, etape);
-  const safeName = String(originalName).replace(/[\\/:*?"<>|]/g, '_');
-  const dest = path.join(dir, safeName);
-  fs.copyFileSync(sourcePath, dest);
-  return dest;
+export async function copierDocument(emp, etape, sourcePath, originalName) {
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(originalName);
+  const key = buildObjectKey(folder, [slugEtape(etape), name]);
+  await getStorage().putFile(key, sourcePath);
+  return { objectKey: key, filename: name };
 }
 
-export function listerDocuments(emp, etape) {
-  const dir = dossierEtape(emp, etape);
-  if (!fs.existsSync(dir)) return [];
-  const files = fs.readdirSync(dir)
-    .filter((name) => {
-      const full = path.join(dir, name);
-      return fs.statSync(full).isFile() && name !== 'commentaire.txt' && !name.endsWith('.eml');
-    })
-    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-  return files.map((name) => ({
-    name,
-    path: path.join(dir, name),
-  }));
+export async function listerDocuments(emp, etape) {
+  const folder = await resolveEmployeeFolder(emp);
+  const prefix = `${buildObjectKey(folder, [slugEtape(etape)])}/`;
+  const names = await getStorage().listFiles(prefix);
+  return names
+    .filter(isDocumentFile)
+    .map((name) => ({
+      name,
+      objectKey: `${prefix}${name}`,
+    }));
 }
 
-export function getDocumentPath(emp, etape, filename) {
-  const dir = dossierEtape(emp, etape);
-  const safe = path.basename(filename);
-  const full = path.join(dir, safe);
-  if (!full.startsWith(dir)) throw new Error('Invalid filename');
-  if (!fs.existsSync(full)) throw new Error('File not found');
-  return full;
+export async function getDocumentRef(emp, etape, filename) {
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(path.basename(filename));
+  const objectKey = buildObjectKey(folder, [slugEtape(etape), name]);
+  const storage = getStorage();
+  if (!(await storage.exists(objectKey))) throw new Error('File not found');
+  return { objectKey, filename: name };
 }
 
-export function sauverCommentaireEtapeFichier(emp, etape, commentaire) {
-  const dir = dossierEtape(emp, etape);
-  const f = path.join(dir, 'commentaire.txt');
-  fs.writeFileSync(f, commentaire == null ? '' : String(commentaire), 'utf8');
+/** @deprecated use getDocumentRef — returns local path when backend=local */
+export async function getDocumentPath(emp, etape, filename) {
+  const ref = await getDocumentRef(emp, etape, filename);
+  return materializeForReading(ref.objectKey);
 }
 
-export function chargerCommentaireEtapeFichier(emp, etape) {
+export async function sauverCommentaireEtapeFichier(emp, etape, commentaire) {
+  const folder = await resolveEmployeeFolder(emp);
+  const key = buildObjectKey(folder, [slugEtape(etape), 'commentaire.txt']);
+  await getStorage().putText(key, commentaire == null ? '' : String(commentaire));
+}
+
+export async function chargerCommentaireEtapeFichier(emp, etape) {
   try {
-    const dir = dossierEtape(emp, etape);
-    const f = path.join(dir, 'commentaire.txt');
-    if (!fs.existsSync(f)) return '';
-    return fs.readFileSync(f, 'utf8');
+    const folder = await resolveEmployeeFolder(emp);
+    const key = buildObjectKey(folder, [slugEtape(etape), 'commentaire.txt']);
+    const storage = getStorage();
+    if (!(await storage.exists(key))) return '';
+    const tmp = path.join(TMP_DIR, `comment_${crypto.randomBytes(8).toString('hex')}.txt`);
+    await storage.downloadToPath(key, tmp);
+    const text = fs.readFileSync(tmp, 'utf8');
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    return text;
   } catch {
     return '';
   }
 }
 
 export function findLegacyDossierById(id) {
-  const prefix = `DOSSIER_${String(id).padStart(4, '0')}_`;
+  const prefix = employeeFolderPrefix(id);
   for (const root of LEGACY_DOSSIERS_DIRS) {
     if (!fs.existsSync(root)) continue;
     const match = fs.readdirSync(root).find((d) => d.startsWith(prefix));
@@ -128,83 +130,211 @@ export function parseMetaProperties(metaPath) {
   return props;
 }
 
-export function dossierTitulaire(emp) {
-  const base = dossierPersonne(emp);
-  const dir = path.join(base, 'titulaire');
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+export async function dossierTitulaire(emp) {
+  const folder = await resolveEmployeeFolder(emp);
+  const storage = getStorage();
+  if (storage.backend === 'local') {
+    const dir = path.join(DOSSIERS_DIR, folder, 'titulaire');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  return `${buildObjectKey(folder, ['titulaire'])}/`;
 }
 
-export function dossierTitulaireDoc(emp, docKey) {
-  const base = dossierTitulaire(emp);
-  const dir = path.join(base, slugEtape(docKey));
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+export async function dossierTitulaireDoc(emp, docKey) {
+  const folder = await resolveEmployeeFolder(emp);
+  const storage = getStorage();
+  if (storage.backend === 'local') {
+    const dir = path.join(DOSSIERS_DIR, folder, 'titulaire', slugEtape(docKey));
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  return `${buildObjectKey(folder, ['titulaire', slugEtape(docKey)])}/`;
 }
 
-export function copierDocumentTitulaire(emp, docKey, sourcePath, originalName) {
-  const dir = dossierTitulaireDoc(emp, docKey);
-  const safeName = String(originalName).replace(/[\\/:*?"<>|]/g, '_');
-  const dest = path.join(dir, safeName);
-  fs.copyFileSync(sourcePath, dest);
-  return dest;
+export async function copierDocumentTitulaire(emp, docKey, sourcePath, originalName) {
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(originalName);
+  const key = buildObjectKey(folder, ['titulaire', slugEtape(docKey), name]);
+  await getStorage().putFile(key, sourcePath);
+  return { objectKey: key, filename: name };
 }
 
-export function listerDocumentsTitulaire(emp, docKey) {
-  const dir = dossierTitulaireDoc(emp, docKey);
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir)
-    .filter((name) => {
-      const full = path.join(dir, name);
-      return fs.statSync(full).isFile();
-    })
-    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+export async function listerDocumentsTitulaire(emp, docKey) {
+  const folder = await resolveEmployeeFolder(emp);
+  const prefix = `${buildObjectKey(folder, ['titulaire', slugEtape(docKey)])}/`;
+  return getStorage().listFiles(prefix);
 }
 
-export function getDocumentTitulairePath(emp, docKey, filename) {
-  const dir = dossierTitulaireDoc(emp, docKey);
-  const safe = path.basename(filename);
-  const full = path.join(dir, safe);
-  if (!full.startsWith(dir)) throw new Error('Invalid filename');
-  if (!fs.existsSync(full)) throw new Error('File not found');
-  return full;
+export async function getDocumentTitulaireRef(emp, docKey, filename) {
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(path.basename(filename));
+  const objectKey = buildObjectKey(folder, ['titulaire', slugEtape(docKey), name]);
+  const storage = getStorage();
+  if (!(await storage.exists(objectKey))) throw new Error('File not found');
+  return { objectKey, filename: name };
 }
 
-export function copierPhotoTitulaire(emp, sourcePath, originalName) {
-  const dir = dossierTitulaire(emp);
+export async function getDocumentTitulairePath(emp, docKey, filename) {
+  const ref = await getDocumentTitulaireRef(emp, docKey, filename);
+  return materializeForReading(ref.objectKey);
+}
+
+export async function deleteDocumentTitulaireFile(emp, docKey, filename) {
+  const ref = await getDocumentTitulaireRef(emp, docKey, filename);
+  await getStorage().deleteFile(ref.objectKey);
+  return ref;
+}
+
+export async function moveDocumentTitulaireFile(emp, fromDocKey, toDocKey, filename, destFilename = null) {
+  const ref = await getDocumentTitulaireRef(emp, fromDocKey, filename);
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(destFilename || ref.filename);
+  const destKey = buildObjectKey(folder, ['titulaire', slugEtape(toDocKey), name]);
+  const storage = getStorage();
+  await storage.copyFile(ref.objectKey, destKey);
+  await storage.deleteFile(ref.objectKey);
+  return { objectKey: destKey, filename: name };
+}
+
+export async function copierPhotoTitulaire(emp, sourcePath, originalName) {
+  const folder = await resolveEmployeeFolder(emp);
   const ext = path.extname(originalName) || '.jpg';
   const safeName = `photo${ext.replace(/[^a-zA-Z0-9.]/g, '')}`;
-  const dest = path.join(dir, safeName);
-  fs.copyFileSync(sourcePath, dest);
-  return { path: dest, filename: safeName };
+  const key = buildObjectKey(folder, ['titulaire', safeName]);
+  await getStorage().putFile(key, sourcePath);
+  return { objectKey: key, filename: safeName };
 }
 
-export function getPhotoTitulairePath(emp, filename) {
-  const dir = dossierTitulaire(emp);
-  const safe = path.basename(filename);
-  const full = path.join(dir, safe);
-  if (!full.startsWith(dir)) throw new Error('Invalid filename');
-  if (!fs.existsSync(full)) throw new Error('File not found');
-  return full;
+export async function getPhotoTitulaireRef(emp, filename) {
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(path.basename(filename));
+  const objectKey = buildObjectKey(folder, ['titulaire', name]);
+  const storage = getStorage();
+  if (!(await storage.exists(objectKey))) throw new Error('File not found');
+  return { objectKey, filename: name };
 }
 
-export function copierEtapeVersTitulaire(emp, etapeKey, docKey) {
-  const sourceDir = dossierEtape(emp, etapeKey);
-  if (!fs.existsSync(sourceDir)) return null;
+export async function getPhotoTitulairePath(emp, filename) {
+  const ref = await getPhotoTitulaireRef(emp, filename);
+  return materializeForReading(ref.objectKey);
+}
 
-  const files = fs.readdirSync(sourceDir).filter((name) => {
-    const full = path.join(sourceDir, name);
-    return fs.statSync(full).isFile()
-      && name !== 'commentaire.txt'
-      && !name.endsWith('.eml');
-  });
-
+export async function copierEtapeVersTitulaire(emp, etapeKey, docKey) {
+  const folder = await resolveEmployeeFolder(emp);
+  const sourcePrefix = `${buildObjectKey(folder, [slugEtape(etapeKey)])}/`;
+  const storage = getStorage();
+  const files = (await storage.listFiles(sourcePrefix)).filter(isDocumentFile);
   if (files.length === 0) return null;
 
-  const destDir = dossierTitulaireDoc(emp, docKey);
   const first = files[0];
-  const src = path.join(sourceDir, first);
-  const dest = path.join(destDir, first.replace(/[\\/:*?"<>|]/g, '_'));
-  fs.copyFileSync(src, dest);
-  return path.basename(dest);
+  const srcKey = `${sourcePrefix}${first}`;
+  const destName = safeFilename(first);
+  const destKey = buildObjectKey(folder, ['titulaire', slugEtape(docKey), destName]);
+  await storage.copyFile(srcKey, destKey);
+  return destName;
+}
+
+export async function copierDossierCategoryVersTitulaire(emp, categoryKey, docKey) {
+  const folder = await resolveEmployeeFolder(emp);
+  const sourcePrefix = `${buildObjectKey(folder, ['dossier_rh', slugEtape(categoryKey)])}/`;
+  const storage = getStorage();
+  const files = (await storage.listFiles(sourcePrefix)).filter(isDocumentFile);
+  if (files.length === 0) return null;
+
+  const first = files[0];
+  const srcKey = `${sourcePrefix}${first}`;
+  const destName = safeFilename(first);
+  const destKey = buildObjectKey(folder, ['titulaire', slugEtape(docKey), destName]);
+  await storage.copyFile(srcKey, destKey);
+  return destName;
+}
+
+export async function copierDossierRhFile(emp, categoryKey, sourcePath, originalName) {
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(originalName);
+  const key = buildObjectKey(folder, ['dossier_rh', slugEtape(categoryKey), name]);
+  await getStorage().putFile(key, sourcePath);
+  return { objectKey: key, filename: name };
+}
+
+export async function listerDossierRhFiles(emp, categoryKey) {
+  const folder = await resolveEmployeeFolder(emp);
+  const prefix = `${buildObjectKey(folder, ['dossier_rh', slugEtape(categoryKey)])}/`;
+  return getStorage().listFiles(prefix);
+}
+
+export async function getDossierRhFileRef(emp, categoryKey, filename) {
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(path.basename(filename));
+  const objectKey = buildObjectKey(folder, ['dossier_rh', slugEtape(categoryKey), name]);
+  const storage = getStorage();
+  if (!(await storage.exists(objectKey))) throw new Error('File not found');
+  return { objectKey, filename: name };
+}
+
+export async function deleteDossierRhFile(emp, categoryKey, filename) {
+  const ref = await getDossierRhFileRef(emp, categoryKey, filename);
+  await getStorage().deleteFile(ref.objectKey);
+}
+
+export async function moveDossierRhFile(emp, fromCategory, toCategory, filename, destFilename = null) {
+  const ref = await getDossierRhFileRef(emp, fromCategory, filename);
+  const folder = await resolveEmployeeFolder(emp);
+  const name = safeFilename(destFilename || ref.filename);
+  const destKey = buildObjectKey(folder, ['dossier_rh', slugEtape(toCategory), name]);
+  const storage = getStorage();
+  await storage.copyFile(ref.objectKey, destKey);
+  await storage.deleteFile(ref.objectKey);
+  return { objectKey: destKey, filename: name };
+}
+
+export async function materializeForReading(objectKey) {
+  const storage = getStorage();
+  if (storage.backend === 'local' && storage.keyToLocalPath) {
+    return storage.keyToLocalPath(objectKey);
+  }
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  const hash = crypto.createHash('sha1').update(objectKey).digest('hex').slice(0, 12);
+  const base = path.basename(objectKey);
+  const tmpPath = path.join(TMP_DIR, `read_${hash}_${base}`);
+  if (!fs.existsSync(tmpPath)) {
+    await storage.downloadToPath(objectKey, tmpPath);
+  }
+  return tmpPath;
+}
+
+const MIME_BY_EXT = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+export function contentTypeFromFilename(filename) {
+  const ext = path.extname(filename || '').toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+export async function pipeObjectToResponse(res, objectKey, { filename, download = false } = {}) {
+  const storage = getStorage();
+  if (!(await storage.exists(objectKey))) throw new Error('File not found');
+  const stream = await storage.getFileStream(objectKey);
+  const name = filename || path.basename(objectKey);
+  res.setHeader('Content-Type', contentTypeFromFilename(name));
+  if (filename) {
+    const disposition = download ? 'attachment' : 'inline';
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+  }
+  stream.pipe(res);
+}
+
+export function isMinioBackend() {
+  return getStorageBackend() === 'minio';
 }

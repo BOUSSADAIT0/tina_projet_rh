@@ -12,13 +12,13 @@ export function worstStatus(statuses) {
   return STATUS.VALIDE;
 }
 
-export function countDocumentAlerts(documents, permisRequis) {
+export function countDocumentAlerts(documents, permisRequis, nationalite = null) {
   let expires = 0;
   let aRenouveler = 0;
   let manquants = 0;
 
   for (const doc of documents || []) {
-    const { status, ignored } = computeDocumentStatus(doc, { permisRequis });
+    const { status, ignored } = computeDocumentStatus(doc, { permisRequis, nationalite });
     if (ignored) continue;
     if (status === STATUS.EXPIRE) expires += 1;
     else if (status === STATUS.A_RENOUVELER) aRenouveler += 1;
@@ -28,11 +28,11 @@ export function countDocumentAlerts(documents, permisRequis) {
   return { expires, aRenouveler, manquants };
 }
 
-export function employeeAlertLevel(titulaire) {
+export function employeeAlertLevel(titulaire, nationalite = null) {
   if (!titulaire) return STATUS.VALIDE;
 
   const titreStatus = computeTitreSejourStatus(titulaire.titreSejour);
-  const docCounts = countDocumentAlerts(titulaire.documents, titulaire.permisRequis);
+  const docCounts = countDocumentAlerts(titulaire.documents, titulaire.permisRequis, nationalite);
 
   if (titreStatus.status === STATUS.EXPIRE || docCounts.expires > 0) return STATUS.EXPIRE;
   if (titreStatus.status === STATUS.A_RENOUVELER || docCounts.aRenouveler > 0) return STATUS.A_RENOUVELER;

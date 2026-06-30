@@ -1,10 +1,21 @@
-import fs from 'fs';
-import path from 'path';
-import { dossierEtape } from './storageService.js';
+import {
+  slugEtape,
+  buildObjectKey,
+  defaultEmployeeFolder,
+  employeeFolderPrefix,
+} from './storage/objectKeys.js';
+import { getStorage } from './storage/storageProvider.js';
 
-export function creerMailRelance(emp, etape) {
-  const dir = dossierEtape(emp, etape);
-  const eml = path.join(dir, 'relance_AT.eml');
+async function resolveEmployeeFolder(emp) {
+  const storage = getStorage();
+  const prefix = employeeFolderPrefix(emp.id);
+  const existing = await storage.findFolderIn('dossiers', prefix);
+  return existing || defaultEmployeeFolder(emp);
+}
+
+export async function creerMailRelance(emp, etape) {
+  const folder = await resolveEmployeeFolder(emp);
+  const key = buildObjectKey(folder, [slugEtape(etape), 'relance_AT.eml']);
 
   const subject = `Relance – Autorisation de travail – ${emp.prenom} ${emp.nom}`;
   const body = `Bonjour,
@@ -24,6 +35,6 @@ Cordialement,
     '\r\n' +
     body;
 
-  fs.writeFileSync(eml, content, 'utf8');
-  return eml;
+  await getStorage().putText(key, content, 'message/rfc822');
+  return key;
 }

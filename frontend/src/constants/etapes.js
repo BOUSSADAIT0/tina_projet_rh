@@ -2,7 +2,6 @@ export const ETAPES = [
   { key: 'DOSSIER_OUVERT', label: 'Dossier ouvert' },
   { key: 'ANNONCE_FT', label: 'Annonce FT publiée' },
   { key: 'ATF', label: 'Attestation FT' },
-  { key: 'DOSSIER_MINISTERE_AT', label: 'Dossier ministère AT' },
   { key: 'AT_DEPOSEE', label: 'AT déposée' },
   { key: 'RELANCE_1', label: 'Relance 1' },
   { key: 'RELANCE_2', label: 'Relance 2' },

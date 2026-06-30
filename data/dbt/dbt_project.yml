@@ -1,0 +1,72 @@
+name: rh_warehouse
+version: 1.0.0
+config-version: 2
+
+profile: rh_warehouse
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  rh_warehouse:
+    staging:
+      +schema: staging
+      +materialized: view
+      stg_payroll:
+        +tags: ['demo']
+      stg_training:
+        +tags: ['demo']
+      stg_recruitment:
+        +tags: ['demo']
+      stg_employee_activity:
+        +tags: ['demo']
+    core:
+      +schema: core
+      +materialized: table
+      fact_payroll:
+        +tags: ['demo']
+      fact_training:
+        +tags: ['demo']
+      fact_recruitment:
+        +tags: ['demo']
+      fact_employee_activity:
+        +tags: ['demo']
+    marts:
+      +schema: marts
+      +materialized: table
+      mart_rh_payroll:
+        +tags: ['demo']
+      mart_rh_absenteeism:
+        +tags: ['demo']
+      mart_rh_turnover:
+        +tags: ['demo']
+      mart_rh_headcount:
+        +tags: ['oltp']
+      mart_rh_immigration:
+        +tags: ['oltp']
+      mart_rh_document_compliance:
+        +tags: ['oltp']
+      mart_rh_dossier_completeness:
+        +tags: ['oltp']
+      mart_rh_dossier_alerts:
+        +tags: ['oltp']
+
+snapshots:
+  rh_warehouse:
+    +target_schema: core
+
+seeds:
+  rh_warehouse:
+    +schema: staging
+
+vars:
+  scd_end_date: '9999-12-31'

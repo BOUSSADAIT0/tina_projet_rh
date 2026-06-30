@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { DOCUMENT_TYPES } from '../../constants/documents';
 import DocumentCard from './DocumentCard';
+import Card, { CardHeader } from '../ui/Card';
+import Input from '../ui/Input';
+import Button from '../ui/Button';
 
 export default function DocumentsGrid({
   employee,
@@ -11,6 +14,9 @@ export default function DocumentsGrid({
   onAnalyze,
   onAddCustom,
   onRemoveCustom,
+  onDeleteFile,
+  onMoveFile,
+  readOnly = false,
   analyzingKey,
   extractions,
 }) {
@@ -19,33 +25,39 @@ export default function DocumentsGrid({
 
   if (!employee?.titulaire) return null;
 
-  const docs = employee.titulaire.documents || [];
+  const docs = (employee.titulaire.documents || []).filter((d) => !d.ignored);
   const iconMap = Object.fromEntries(DOCUMENT_TYPES.map((d) => [d.key, d.icon]));
+  const allMoveTargets = docs.map((d) => ({ key: d.key, label: d.label }));
 
   return (
-    <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-sm">
-      <div className="flex flex-wrap items-center gap-3 mb-4">
-        <h3 className="font-black text-slate-900">Documents administratifs</h3>
-        <button
-          type="button"
-          onClick={() => setShowAdd(!showAdd)}
-          className="ml-auto flex items-center gap-1 rounded-lg bg-slate-100 text-slate-700 font-bold text-sm px-3 py-1.5 hover:bg-slate-200"
-        >
-          <Plus className="w-4 h-4" />
-          Document personnalisé
-        </button>
-      </div>
+    <Card>
+      <CardHeader
+        title="Documents administratifs"
+        action={!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setShowAdd(!showAdd)}
+          >
+            <Plus className="w-4 h-4" />
+            Personnalisé
+          </Button>
+        ) : null}
+      />
 
-      {showAdd && (
+      {showAdd && !readOnly && (
         <div className="flex gap-2 mb-4">
-          <input
-            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          <Input
+            className="flex-1"
             placeholder="Nom du document…"
             value={customLabel}
             onChange={(e) => setCustomLabel(e.target.value)}
           />
-          <button
+          <Button
             type="button"
+            size="sm"
+            variant="success"
             onClick={async () => {
               if (customLabel.trim()) {
                 await onAddCustom(customLabel.trim());
@@ -53,10 +65,9 @@ export default function DocumentsGrid({
                 setShowAdd(false);
               }
             }}
-            className="rounded-lg bg-green-500 text-white font-black px-4 py-2 text-sm"
           >
             Ajouter
-          </button>
+          </Button>
         </div>
       )}
 
@@ -72,12 +83,16 @@ export default function DocumentsGrid({
             onDelivranceChange={onDelivranceChange}
             onAnalyze={onAnalyze}
             onRemove={onRemoveCustom}
+            onDeleteFile={readOnly ? null : onDeleteFile}
+            onMoveFile={readOnly ? null : onMoveFile}
+            moveTargets={allMoveTargets.filter((t) => t.key !== doc.key)}
+            readOnly={readOnly}
             isCustom={doc.key.startsWith('custom_')}
             analyzing={analyzingKey === doc.key}
             lastExtraction={extractions?.[doc.key]}
           />
         ))}
       </div>
-    </div>
+    </Card>
   );
 }

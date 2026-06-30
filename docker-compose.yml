@@ -1,0 +1,217 @@
+# Stack RH A3S complète — une commande pour tout lancer
+# Usage : cp docker.env.example docker.env && docker compose up -d --build
+# App : http://localhost:3002  |  MinIO : http://localhost:9101  |  Airflow : http://localhost:8080
+
+name: rh-a3s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: rh-postgres
+    environment:
+      POSTGRES_USER: rh_dwh
+      POSTGRES_PASSWORD: rh_dwh_dev
+      POSTGRES_DB: rh_warehouse
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./data/warehouse/init:/docker-entrypoint-initdb.d:ro
+      - ./data/lake:/lake
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rh_dwh -d rh_warehouse"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    container_name: rh-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: rh_minio_dev
+      MINIO_ROOT_PASSWORD: rh_minio_dev_secret
+    ports:
+      - "9100:9000"
+      - "9101:9001"
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: rh-minio-init
+    depends_on:
+      minio:
+        condition: service_started
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 rh_minio_dev rh_minio_dev_secret 2>/dev/null; do sleep 2; done;
+      mc mb local/rh-a3s-documents --ignore-existing;
+      exit 0;
+      "
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rh-app
+    env_file:
+      - docker.env
+    environment:
+      OLTP_HOST: postgres
+      OLTP_PORT: "5432"
+      OLTP_USER: rh_dwh
+      OLTP_PASSWORD: rh_dwh_dev
+      OLTP_DB: rh_oltp
+      STORAGE_BACKEND: minio
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: "9000"
+      MINIO_USE_SSL: "false"
+      MINIO_ACCESS_KEY: rh_minio_dev
+      MINIO_SECRET_KEY: rh_minio_dev_secret
+      MINIO_BUCKET: rh-a3s-documents
+      SERVE_CLIENT: "1"
+      NODE_ENV: production
+    ports:
+      - "3002:3002"
+    volumes:
+      - app_documents:/app/backend/data/dossiers
+      - app_tmp:/app/backend/data/tmp
+      # Décommenter pour import UNC depuis le réseau Windows (adapter le chemin) :
+      # - "//192.168.10.173/partage/DOSSIERS INDIVIDUELS:/unc/dossiers:ro"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  airflow-init:
+    image: apache/airflow:2.8.4-python3.11
+    container_name: rh-airflow-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://rh_dwh:rh_dwh_dev@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: "dGVzdF9mZXJuZXRfa2V5XzMyYnl0ZXNsb25nMTIzNDU2Nzg="
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: admin
+      _PIP_ADDITIONAL_REQUIREMENTS: "psycopg2-binary==2.9.9 requests==2.31.0 dbt-postgres==1.7.14"
+    volumes:
+      - ./data/airflow/dags:/opt/airflow/dags
+      - ./data/airflow/logs:/opt/airflow/logs
+      - ./data/airflow/plugins:/opt/airflow/plugins
+      - ./data/lake:/lake
+      - ./data/dbt:/opt/airflow/dbt
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create --role Admin --username admin --password admin --email admin@rh.local --firstname Admin --lastname RH || true
+
+  airflow-webserver:
+    image: apache/airflow:2.8.4-python3.11
+    container_name: rh-airflow-webserver
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://rh_dwh:rh_dwh_dev@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: "dGVzdF9mZXJuZXRfa2V5XzMyYnl0ZXNsb25nMTIzNDU2Nzg="
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      _PIP_ADDITIONAL_REQUIREMENTS: "psycopg2-binary==2.9.9 requests==2.31.0 dbt-postgres==1.7.14"
+      RH_EXPORT_API_URL: http://app:3002/api/export/employees
+      RH_EXPORT_API_KEY: ${EXPORT_API_KEY:-dev-export-key}
+      DWH_HOST: postgres
+      DWH_PORT: "5432"
+      DWH_USER: rh_dwh
+      DWH_PASSWORD: rh_dwh_dev
+      DWH_DB: rh_warehouse
+      OLTP_HOST: postgres
+      OLTP_PORT: "5432"
+      OLTP_USER: rh_dwh
+      OLTP_PASSWORD: rh_dwh_dev
+      OLTP_DB: rh_oltp
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data/airflow/dags:/opt/airflow/dags
+      - ./data/airflow/logs:/opt/airflow/logs
+      - ./data/airflow/plugins:/opt/airflow/plugins
+      - ./data/lake:/lake
+      - ./data/dbt:/opt/airflow/dbt
+    command: webserver
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  airflow-scheduler:
+    image: apache/airflow:2.8.4-python3.11
+    container_name: rh-airflow-scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://rh_dwh:rh_dwh_dev@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: "dGVzdF9mZXJuZXRfa2V5XzMyYnl0ZXNsb25nMTIzNDU2Nzg="
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      _PIP_ADDITIONAL_REQUIREMENTS: "psycopg2-binary==2.9.9 requests==2.31.0 dbt-postgres==1.7.14"
+      RH_EXPORT_API_URL: http://app:3002/api/export/employees
+      RH_EXPORT_API_KEY: ${EXPORT_API_KEY:-dev-export-key}
+      DWH_HOST: postgres
+      DWH_PORT: "5432"
+      DWH_USER: rh_dwh
+      DWH_PASSWORD: rh_dwh_dev
+      DWH_DB: rh_warehouse
+      OLTP_HOST: postgres
+      OLTP_PORT: "5432"
+      OLTP_USER: rh_dwh
+      OLTP_PASSWORD: rh_dwh_dev
+      OLTP_DB: rh_oltp
+    volumes:
+      - ./data/airflow/dags:/opt/airflow/dags
+      - ./data/airflow/logs:/opt/airflow/logs
+      - ./data/airflow/plugins:/opt/airflow/plugins
+      - ./data/lake:/lake
+      - ./data/dbt:/opt/airflow/dbt
+    command: scheduler
+    restart: unless-stopped
+
+  metabase:
+    image: metabase/metabase:v0.49.13
+    container_name: rh-metabase
+    profiles: [bi]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_DBNAME: metabase
+      MB_DB_PORT: 5432
+      MB_DB_USER: rh_dwh
+      MB_DB_PASS: rh_dwh_dev
+      MB_DB_HOST: postgres
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  minio_data:
+  app_documents:
+  app_tmp:

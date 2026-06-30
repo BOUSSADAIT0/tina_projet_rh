@@ -1,76 +1,66 @@
 import { useRef } from 'react';
-import { ETAPES, labelEtape } from '../constants/etapes';
-import { documentUrl } from '../api';
+import { labelEtape } from '../constants/etapes';
+import { documentUrl, openAuthenticatedFile } from '../api';
+import Card from './ui/Card';
+import Button from './ui/Button';
+import EmptyState from './ui/EmptyState';
 
 export default function DocumentsPanel({
   employee,
-  etapeDocs,
-  onEtapeDocsChange,
   documents,
   onUpload,
+  readOnly = false,
   hint,
 }) {
   const fileRef = useRef(null);
 
   if (!employee) return null;
 
+  const etape = employee.etapeCourante;
+
   return (
-    <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-sm">
-      <h3 className="text-sm font-black text-slate-900 mb-3">Documents (par étape)</h3>
-      <div className="flex flex-wrap gap-2 mb-3">
-        <select
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold min-w-[200px]"
-          value={etapeDocs || ''}
-          onChange={(e) => onEtapeDocsChange(e.target.value)}
-        >
-          <option value="">Choisir une étape</option>
-          {ETAPES.map((s) => (
-            <option key={s.key} value={s.key}>{s.label}</option>
-          ))}
-        </select>
-        <button
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h3 className="text-sm font-bold text-earth-800">
+          Documents — {labelEtape(etape)}
+        </h3>
+        <Button
           type="button"
-          disabled={!etapeDocs}
+          disabled={!etape || readOnly || !onUpload}
+          size="sm"
           onClick={() => fileRef.current?.click()}
-          className="rounded-xl bg-orange-500 text-white font-black px-4 py-2 text-sm disabled:opacity-40"
         >
           Ajouter des documents
-        </button>
+        </Button>
         <input
           ref={fileRef}
           type="file"
           multiple
           className="hidden"
           onChange={(e) => {
-            if (e.target.files?.length) onUpload(e.target.files);
+            if (e.target.files?.length && onUpload) onUpload(e.target.files);
             e.target.value = '';
           }}
         />
       </div>
 
-      <ul className="border border-slate-200 rounded-xl max-h-52 overflow-y-auto divide-y divide-slate-100">
+      <ul className="border border-warm-200 rounded-xl max-h-52 overflow-y-auto divide-y divide-warm-100">
         {documents.length === 0 && (
-          <li className="px-3 py-4 text-sm text-slate-500">Aucun document</li>
+          <li><EmptyState title="Aucun document" /></li>
         )}
         {documents.map((doc) => (
           <li key={doc.name}>
-            <a
-              href={documentUrl(employee.id, etapeDocs, doc.name)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block px-3 py-2 text-sm font-bold text-blue-600 hover:bg-slate-50"
+            <button
+              type="button"
+              onClick={() => openAuthenticatedFile(documentUrl(employee.id, etape, doc.name))}
+              className="block w-full text-left px-3 py-2 text-sm font-medium text-brand-600 hover:bg-warm-50"
             >
               {doc.name}
-            </a>
+            </button>
           </li>
         ))}
       </ul>
-      {hint && <p className="mt-2 text-sm font-bold text-slate-600">{hint}</p>}
-      {etapeDocs && (
-        <p className="mt-1 text-xs text-slate-400">
-          Étape : {labelEtape(etapeDocs)}
-        </p>
-      )}
-    </div>
+      {hint && <p className="mt-2 text-sm text-earth-600">{hint}</p>}
+    </Card>
   );
 }

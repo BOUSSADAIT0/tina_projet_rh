@@ -1,0 +1,12 @@
+rh_warehouse:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DWH_HOST', 'localhost') }}"
+      port: "{{ env_var('DWH_PORT', '5433') | int }}"
+      user: "{{ env_var('DWH_USER', 'rh_dwh') }}"
+      password: "{{ env_var('DWH_PASSWORD', 'rh_dwh_dev') }}"
+      dbname: "{{ env_var('DWH_DB', 'rh_warehouse') }}"
+      schema: staging
+      threads: 4

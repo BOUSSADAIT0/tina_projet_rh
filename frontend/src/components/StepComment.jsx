@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import Card from './ui/Card';
+import Button from './ui/Button';
+import RelanceDeadlineTimer from './RelanceDeadlineTimer';
 
 function formatDateTime(iso) {
   if (!iso) return 'Non validée';
@@ -30,62 +33,75 @@ export default function StepComment({
   if (!employee) return null;
 
   async function handleSave() {
+    if (!onSaveComment) return;
     await onSaveComment(comment);
     setEditing(false);
     setHint('Commentaire enregistré ✅');
   }
 
+  const readOnly = !onToggleDone;
+
   return (
-    <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-sm space-y-3">
+    <Card className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 font-black text-slate-900 text-sm">
+        <label className="flex items-center gap-2 font-semibold text-earth-800 text-sm">
           <input
             type="checkbox"
             checked={!!step?.done}
-            onChange={(e) => onToggleDone(e.target.checked)}
-            className="w-4 h-4"
+            onChange={(e) => onToggleDone?.(e.target.checked)}
+            disabled={readOnly}
+            className="w-4 h-4 rounded border-warm-300 text-brand-600 focus-ring"
           />
           Étape validée
         </label>
-        <span className="text-sm font-bold text-slate-600">
+        <span className="text-sm text-earth-600">
           {formatDateTime(step?.doneAt)}
         </span>
-        <button
-          type="button"
-          disabled={!canRelance}
-          onClick={onRelance}
-          className="ml-auto rounded-xl bg-slate-900 text-white font-black px-4 py-2 text-sm disabled:opacity-40"
-        >
-          Relancer ✉
-        </button>
+        <RelanceDeadlineTimer employee={employee} />
+        {onRelance && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={!canRelance}
+            onClick={onRelance}
+            className="ml-auto"
+          >
+            Relancer ✉
+          </Button>
+        )}
       </div>
 
-      <hr className="border-slate-200" />
+      <hr className="border-warm-200" />
 
-      <p className="text-sm font-black text-slate-900">Commentaire de l&apos;étape</p>
-      <div className="flex gap-2">
-        <button
-          type="button"
-          disabled={editing}
-          onClick={() => setEditing(true)}
-          className="rounded-xl bg-slate-100 text-slate-900 font-black px-3 py-2 text-sm disabled:opacity-40"
-        >
-          Modifier
-        </button>
-        <button
-          type="button"
-          disabled={!editing}
-          onClick={handleSave}
-          className="rounded-xl bg-green-500 text-white font-black px-3 py-2 text-sm disabled:opacity-40"
-        >
-          OK
-        </button>
-      </div>
+      <p className="text-sm font-bold text-earth-800">Commentaire de l&apos;étape</p>
+      {!readOnly && (
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={editing}
+            onClick={() => setEditing(true)}
+          >
+            Modifier
+          </Button>
+          <Button
+            type="button"
+            variant="success"
+            size="sm"
+            disabled={!editing}
+            onClick={handleSave}
+          >
+            OK
+          </Button>
+        </div>
+      )}
       <textarea
-        className="w-full rounded-xl border border-slate-300 p-3 text-sm min-h-[100px]"
+        className="w-full rounded-xl border border-warm-200 bg-white p-3 text-sm min-h-[100px] focus-ring"
         value={comment}
         onChange={(e) => setComment(e.target.value)}
-        readOnly={!editing}
+        readOnly={readOnly || !editing}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && editing) {
             e.preventDefault();
@@ -93,7 +109,7 @@ export default function StepComment({
           }
         }}
       />
-      {hint && <p className="text-sm font-bold text-slate-600">{hint}</p>}
-    </div>
+      {hint && <p className="text-sm text-earth-600">{hint}</p>}
+    </Card>
   );
 }

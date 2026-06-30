@@ -1,7 +1,18 @@
+import { isFrenchNationality } from '../utils/nationality.js';
+
 export const ALERT_DAYS = 40;
+
+export const IDENTITY_DOC_KEYS = ['TITRE_SEJOUR', 'CNI', 'PASSEPORT'];
+
+export const IDENTITY_DOC_LABELS = {
+  TITRE_SEJOUR: 'Titre de séjour',
+  CNI: "Carte nationale d'identité",
+  PASSEPORT: 'Passeport',
+};
 
 export const DOCUMENT_TYPES = [
   { key: 'TITRE_SEJOUR', label: 'Titre de séjour', icon: 'IdCard' },
+  { key: 'CNI', label: "Carte nationale d'identité", icon: 'IdCard' },
   { key: 'PASSEPORT', label: 'Passeport', icon: 'BookOpen' },
   { key: 'CARTE_VITALE', label: 'Carte Vitale', icon: 'Heart' },
   { key: 'ATTESTATION_DROITS', label: 'Attestation de droits', icon: 'FileCheck' },
@@ -9,7 +20,6 @@ export const DOCUMENT_TYPES = [
   { key: 'CARTE_BTP', label: 'Carte BTP', icon: 'HardHat' },
   { key: 'PERMIS_CONDUIRE', label: 'Permis de conduire', icon: 'Car' },
   { key: 'JUSTIFICATIF_DOMICILE', label: 'Justificatif de domicile', icon: 'Home' },
-  { key: 'PHOTO_IDENTITE', label: "Photo d'identité", icon: 'Camera' },
 ];
 
 export const DOCUMENT_KEYS = DOCUMENT_TYPES.map((d) => d.key);
@@ -53,8 +63,16 @@ export function daysUntilExpiration(dateStr) {
   return Math.ceil((d - today) / (1000 * 60 * 60 * 24));
 }
 
-export function computeDocumentStatus(doc, { permisRequis = false } = {}) {
+export function computeDocumentStatus(doc, { permisRequis = false, nationalite = null } = {}) {
   if (doc.key === 'PERMIS_CONDUIRE' && !permisRequis) {
+    return { status: STATUS.VALIDE, daysRemaining: null, ignored: true };
+  }
+
+  const french = isFrenchNationality(nationalite);
+  if (doc.key === 'TITRE_SEJOUR' && french) {
+    return { status: STATUS.VALIDE, daysRemaining: null, ignored: true };
+  }
+  if (doc.key === 'CNI' && !french) {
     return { status: STATUS.VALIDE, daysRemaining: null, ignored: true };
   }
 
@@ -80,10 +98,14 @@ export function computeDocumentStatus(doc, { permisRequis = false } = {}) {
 }
 
 export function computeTitreSejourStatus(titreSejour) {
-  if (!titreSejour?.dateExpiration) {
+  return computePieceIdentiteStatus(titreSejour);
+}
+
+export function computePieceIdentiteStatus(pieceIdentite) {
+  if (!pieceIdentite?.dateExpiration) {
     return { status: STATUS.MANQUANT, daysRemaining: null };
   }
-  const days = daysUntilExpiration(titreSejour.dateExpiration);
+  const days = daysUntilExpiration(pieceIdentite.dateExpiration);
   if (days === null) {
     return { status: STATUS.MANQUANT, daysRemaining: null };
   }

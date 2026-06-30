@@ -1,17 +1,28 @@
-import { getCollection } from '../db/database.js';
+import { query, withTransaction } from '../db/database.js';
+import {
+  fetchEmployeeById,
+  fetchAllEmployeeRows,
+  assembleEmployee,
+  insertEmptyWorkflowSteps,
+  upsertEmployeeFull,
+  resolveJobId,
+} from '../db/employeeRepository.js';
 import {
   ETAPE_KEYS,
-  createEmptyEtapes,
   indexEtape,
   isEtapeLocked,
 } from '../constants/etapes.js';
+import { isDeadlineStep } from '../constants/relanceDeadline.js';
 import {
   chargerCommentaireEtapeFichier,
   sauverCommentaireEtapeFichier,
 } from './storageService.js';
 import { initTitulaire } from './titulaireService.js';
 
-const COLLECTION = 'employees';
+function computeParcoursFromEmployee(emp) {
+  const titreDone = emp?.etapes?.TITRE_SEJOUR?.done === true;
+  return titreDone ? 'titulaire' : 'demarche';
+}
 
 function cleanOr(s, def) {
   if (s == null) return def;
@@ -19,20 +30,20 @@ function cleanOr(s, def) {
   return x ? x : def;
 }
 
-function toClient(doc) {
-  if (!doc) return null;
-  const { _id, ...rest } = doc;
-  return rest;
+function cleanEmail(s) {
+  if (s == null) return null;
+  const x = String(s).trim();
+  return x || null;
+}
+
+function cleanTelephone(s) {
+  if (s == null) return null;
+  const x = String(s).trim();
+  return x || null;
 }
 
 function buildSearchBlob(emp) {
   return `${emp.prenom} ${emp.nom} ${emp.poste || ''} ${emp.nationalite || ''}`.toLowerCase();
-}
-
-export async function nextId() {
-  const col = getCollection(COLLECTION);
-  const last = await col.find().sort({ id: -1 }).limit(1).toArray();
-  return last.length ? last[0].id + 1 : 1;
 }
 
 function matchesParcours(emp, parcours) {
@@ -42,74 +53,109 @@ function matchesParcours(emp, parcours) {
   return true;
 }
 
-export async function listEmployees(query = '', parcours = '') {
-  const col = getCollection(COLLECTION);
-  const all = await col.find().sort({ nom: 1, prenom: 1 }).toArray();
-  const q = String(query || '').trim().toLowerCase();
-  const p = String(parcours || '').trim().toLowerCase();
-
-  let filtered = all.filter((e) => matchesParcours(e, p));
-  if (q) {
-    filtered = filtered.filter((e) => buildSearchBlob(e).includes(q));
-  }
-  return filtered.map(toClient);
+export async function nextId() {
+  return nextEmployeeId();
 }
 
+export async function listEmployees(q = '', parcours = '') {
+  const rows = await fetchAllEmployeeRows();
+  const queryStr = String(q || '').trim().toLowerCase();
+  const parcoursStr = String(parcours || '').trim().toLowerCase();
+
+  const employees = [];
+  for (const row of rows) {
+    const emp = await assembleEmployee(row);
+    if (!matchesParcours(emp, parcoursStr)) continue;
+    if (queryStr && !buildSearchBlob(emp).includes(queryStr)) continue;
+    employees.push(emp);
+  }
+  return employees;
+}
+
+export { computeParcoursFromEmployee };
+
 export async function getEmployeeById(id) {
-  const col = getCollection(COLLECTION);
-  const doc = await col.findOne({ id: Number(id) });
-  return toClient(doc);
+  const emp = await fetchEmployeeById(id);
+  if (!emp) return null;
+  return { ...emp, parcours: computeParcoursFromEmployee(emp) };
 }
 
 export async function createEmployee(data) {
-  const col = getCollection(COLLECTION);
-  const id = await nextId();
-  const now = new Date().toISOString();
+  return withTransaction(async (client) => {
+    const now = new Date().toISOString();
+    const poste = cleanOr(data.poste, '—');
+    const jobId = await resolveJobId(poste, client);
 
-  const emp = {
-    id,
-    nom: cleanOr(data.nom, 'INCONNU'),
-    prenom: cleanOr(data.prenom, 'INCONNU'),
-    poste: cleanOr(data.poste, '—'),
-    nationalite: cleanOr(data.nationalite, '—'),
-    dateNaissance: data.dateNaissance || null,
-    etapeCourante: 'DOSSIER_OUVERT',
-    etapes: createEmptyEtapes(),
-    createdAt: now,
-    updatedAt: now,
-  };
+    const { rows } = await client.query(
+      `INSERT INTO employees (
+        nom, prenom, poste, job_id, department_id, nationalite, email, telephone, date_naissance,
+        hire_date, termination_date, dossier_status, etape_courante, status, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'IN_PROGRESS', $14::timestamptz, $14::timestamptz)
+       RETURNING *`,
+      [
+        cleanOr(data.nom, 'INCONNU'),
+        cleanOr(data.prenom, 'INCONNU'),
+        poste,
+        jobId,
+        data.departmentId || 'DEPT_BTP',
+        cleanOr(data.nationalite, '—'),
+        cleanEmail(data.email),
+        cleanTelephone(data.telephone),
+        data.dateNaissance || null,
+        data.hireDate || null,
+        data.terminationDate || null,
+        data.dossierStatus || 'EN_COURS',
+        'DOSSIER_OUVERT',
+        now,
+      ],
+    );
 
-  await col.insertOne(emp);
-  return toClient(emp);
+    const empRow = rows[0];
+    await insertEmptyWorkflowSteps(empRow.id, client);
+    return assembleEmployee(empRow, {}, client);
+  });
 }
 
 export async function updateEmployee(id, data) {
-  const col = getCollection(COLLECTION);
-  const existing = await col.findOne({ id: Number(id) });
+  const existing = await getEmployeeById(id);
   if (!existing) return null;
 
-  const update = {
-    nom: data.nom != null ? cleanOr(data.nom, 'INCONNU') : existing.nom,
-    prenom: data.prenom != null ? cleanOr(data.prenom, 'INCONNU') : existing.prenom,
-    poste: data.poste != null ? cleanOr(data.poste, '—') : existing.poste,
-    nationalite: data.nationalite != null ? cleanOr(data.nationalite, '—') : existing.nationalite,
-    dateNaissance: data.dateNaissance !== undefined ? data.dateNaissance : existing.dateNaissance,
-    updatedAt: new Date().toISOString(),
-  };
+  await query(
+    `UPDATE employees SET
+      nom = $2, prenom = $3, poste = $4, nationalite = $5,
+      email = $6, telephone = $7,
+      date_naissance = $8, department_id = $9, hire_date = $10,
+      termination_date = $11, dossier_status = $12,
+      status = COALESCE($13, status),
+      updated_at = NOW()
+     WHERE id = $1`,
+    [
+      Number(id),
+      data.nom != null ? cleanOr(data.nom, 'INCONNU') : existing.nom,
+      data.prenom != null ? cleanOr(data.prenom, 'INCONNU') : existing.prenom,
+      data.poste != null ? cleanOr(data.poste, '—') : existing.poste,
+      data.nationalite != null ? cleanOr(data.nationalite, '—') : existing.nationalite,
+      data.email !== undefined ? cleanEmail(data.email) : existing.email,
+      data.telephone !== undefined ? cleanTelephone(data.telephone) : existing.telephone,
+      data.dateNaissance !== undefined ? data.dateNaissance : existing.dateNaissance,
+      data.departmentId !== undefined ? data.departmentId : existing.departmentId,
+      data.hireDate !== undefined ? data.hireDate : existing.hireDate,
+      data.terminationDate !== undefined ? data.terminationDate : existing.terminationDate,
+      data.dossierStatus !== undefined ? data.dossierStatus : existing.dossierStatus,
+      data.status !== undefined ? data.status : null,
+    ],
+  );
 
-  await col.updateOne({ id: Number(id) }, { $set: update });
   return getEmployeeById(id);
 }
 
 export async function deleteEmployee(id) {
-  const col = getCollection(COLLECTION);
-  const result = await col.deleteOne({ id: Number(id) });
-  return result.deletedCount > 0;
+  const result = await query('DELETE FROM employees WHERE id = $1', [Number(id)]);
+  return result.rowCount > 0;
 }
 
 export async function setEtapeCourante(id, etapeKey) {
-  const col = getCollection(COLLECTION);
-  const emp = await col.findOne({ id: Number(id) });
+  const emp = await getEmployeeById(id);
   if (!emp) return { error: 'Employé introuvable', status: 404 };
 
   const idx = indexEtape(etapeKey);
@@ -118,41 +164,59 @@ export async function setEtapeCourante(id, etapeKey) {
     return { error: 'Étape bloquée : validez l\'étape précédente', status: 400 };
   }
 
-  await col.updateOne(
-    { id: Number(id) },
-    { $set: { etapeCourante: etapeKey, updatedAt: new Date().toISOString() } }
+  await query(
+    'UPDATE employees SET etape_courante = $2, updated_at = NOW() WHERE id = $1',
+    [Number(id), etapeKey],
   );
+
+  return { data: await getEmployeeById(id) };
+}
+
+export async function startStepDeadline(id, etapeKey) {
+  const emp = await getEmployeeById(id);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
+  if (!isDeadlineStep(etapeKey)) return { error: 'Étape sans délai', status: 400 };
+
+  const step = emp.etapes[etapeKey];
+  if (!step || step.done || step.deadlineStartedAt) {
+    return { data: emp };
+  }
+
+  await query(
+    `UPDATE workflow_steps SET deadline_started_at = NOW()
+     WHERE employee_id = $1 AND step_key = $2 AND deadline_started_at IS NULL`,
+    [Number(id), etapeKey],
+  );
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
+
   return { data: await getEmployeeById(id) };
 }
 
 export async function updateEtape(id, etapeKey, payload) {
-  const col = getCollection(COLLECTION);
-  const emp = await col.findOne({ id: Number(id) });
+  const emp = await getEmployeeById(id);
   if (!emp) return { error: 'Employé introuvable', status: 404 };
   if (!ETAPE_KEYS.includes(etapeKey)) return { error: 'Étape invalide', status: 400 };
 
-  const etapes = { ...emp.etapes };
-  const current = { ...etapes[etapeKey] };
+  const current = { ...emp.etapes[etapeKey] };
+  const existingDeadline = current.deadlineStartedAt ?? null;
 
   if (payload.done !== undefined) {
     const idx = indexEtape(etapeKey);
     if (payload.done && idx > 0) {
       const prevKey = ETAPE_KEYS[idx - 1];
-      if (!etapes[prevKey]?.done) {
+      if (!emp.etapes[prevKey]?.done) {
         return { error: 'Validez l\'étape précédente d\'abord', status: 400 };
       }
     }
     current.done = Boolean(payload.done);
-    if (payload.done) {
-      current.doneAt = payload.doneAt || current.doneAt || new Date().toISOString();
-    } else {
-      current.doneAt = null;
-    }
+    current.doneAt = payload.done
+      ? (payload.doneAt || current.doneAt || new Date().toISOString())
+      : null;
   }
 
   if (payload.commentaire !== undefined) {
     current.commentaire = payload.commentaire == null ? '' : String(payload.commentaire);
-    sauverCommentaireEtapeFichier(emp, etapeKey, current.commentaire);
+    await sauverCommentaireEtapeFichier(emp, etapeKey, current.commentaire);
   }
 
   if (payload.lien !== undefined) {
@@ -163,59 +227,75 @@ export async function updateEtape(id, etapeKey, payload) {
     current.lien = lien;
   }
 
-  etapes[etapeKey] = current;
-
-  await col.updateOne(
-    { id: Number(id) },
-    { $set: { etapes, updatedAt: new Date().toISOString() } }
-  );
-
-  if (etapeKey === 'TITRE_SEJOUR' && current.done && !emp.titulaire) {
-    const refreshed = await col.findOne({ id: Number(id) });
-    await initTitulaire(toClient(refreshed));
+  if (
+    etapeKey === 'AT_DEPOSEE'
+    && payload.lien !== undefined
+    && current.lien
+    && !current.done
+    && !emp.etapes[etapeKey]?.deadlineStartedAt
+  ) {
+    current.deadlineStartedAt = new Date().toISOString();
   }
 
-  const updated = await getEmployeeById(id);
-  return { data: updated };
+  await query(
+    `UPDATE workflow_steps SET done = $3, done_at = $4, commentaire = $5, lien = $6, deadline_started_at = $7
+     WHERE employee_id = $1 AND step_key = $2`,
+    [
+      Number(id),
+      etapeKey,
+      current.done,
+      current.doneAt,
+      current.commentaire,
+      current.lien,
+      current.deadlineStartedAt ?? existingDeadline,
+    ],
+  );
+
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
+
+  if (etapeKey === 'TITRE_SEJOUR' && current.done && !emp.titulaire) {
+    const refreshed = await getEmployeeById(id);
+    await initTitulaire(refreshed);
+  }
+
+  return { data: await getEmployeeById(id) };
 }
 
 export async function enrichCommentFromFile(emp) {
   if (!emp?.etapes) return emp;
   const etapes = { ...emp.etapes };
+  let changed = false;
+
   for (const key of ETAPE_KEYS) {
     const step = etapes[key];
     if (!step?.commentaire) {
-      const fromFile = chargerCommentaireEtapeFichier(emp, key);
+      const fromFile = await chargerCommentaireEtapeFichier(emp, key);
       if (fromFile) {
         etapes[key] = { ...step, commentaire: fromFile };
+        changed = true;
       }
     }
   }
-  return { ...emp, etapes };
+
+  if (changed) {
+    return { ...emp, etapes };
+  }
+  return emp;
 }
 
 export async function upsertEmployeeFromLegacy(empData) {
-  const col = getCollection(COLLECTION);
-  const existing = await col.findOne({ id: empData.id });
-  const now = new Date().toISOString();
+  const existing = await getEmployeeById(empData.id);
+  await upsertEmployeeFull(empData);
+  return existing
+    ? { action: 'updated', id: empData.id }
+    : { action: 'created', id: empData.id };
+}
 
-  if (existing) {
-    await col.updateOne(
-      { id: empData.id },
-      {
-        $set: {
-          ...empData,
-          updatedAt: now,
-        },
-      }
-    );
-    return { action: 'updated', id: empData.id };
+export async function exportAllEmployees() {
+  const rows = await fetchAllEmployeeRows();
+  const employees = [];
+  for (const row of rows) {
+    employees.push(await assembleEmployee(row));
   }
-
-  await col.insertOne({
-    ...empData,
-    createdAt: empData.createdAt || now,
-    updatedAt: now,
-  });
-  return { action: 'created', id: empData.id };
+  return employees.sort((a, b) => a.id - b.id);
 }

@@ -1,9 +1,10 @@
-import { STATUS_LABELS, STATUS_COLORS } from '../../constants/documents';
+import { STATUS_LABELS } from '../../constants/documents';
+import Badge from '../ui/Badge';
 
 export default function StatusBadge({ status, className = '' }) {
   return (
-    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-black ${STATUS_COLORS[status] || STATUS_COLORS.MANQUANT} ${className}`}>
+    <Badge status={status} className={className}>
       {STATUS_LABELS[status] || status}
-    </span>
+    </Badge>
   );
 }

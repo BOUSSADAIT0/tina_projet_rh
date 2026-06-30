@@ -1,5 +1,12 @@
 import clsx from 'clsx';
 import { labelEtape, lastDoneOrOpen } from '../constants/etapes';
+import { isEmployeeDeadlineOverdue } from '../constants/relanceDeadline';
+import Badge from './ui/Badge';
+import EmptyState from './ui/EmptyState';
+
+function initials(prenom, nom) {
+  return `${(prenom || '?')[0]}${(nom || '?')[0]}`.toUpperCase();
+}
 
 export default function EmployeeList({
   employees,
@@ -7,52 +14,65 @@ export default function EmployeeList({
   onSelect,
   onEdit,
   onDelete,
+  listClassName,
 }) {
+  if (employees.length === 0) {
+    return <EmptyState title="Aucun employé" description="Ajoutez un profil ci-dessous." />;
+  }
+
   return (
-    <ul className="flex-1 overflow-y-auto space-y-1 min-h-0">
-      {employees.length === 0 && (
-        <li className="text-sm text-slate-500 px-2 py-4">Aucun employé</li>
-      )}
+    <ul className={clsx('overflow-y-auto space-y-1 min-h-0 max-h-[min(40vh,300px)] shrink-0', listClassName)}>
       {employees.map((emp) => {
         const etapeKey = lastDoneOrOpen(emp.etapes);
         const done = emp.etapes?.[etapeKey]?.done;
+        const overdue = isEmployeeDeadlineOverdue(emp);
         const active = selectedId === emp.id;
         return (
           <li key={emp.id}>
             <button
               type="button"
               onClick={() => onSelect(emp)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-              }}
               className={clsx(
-                'w-full text-left px-3 py-2.5 rounded-xl text-sm font-bold transition',
+                'w-full text-left px-3 py-2.5 rounded-xl text-sm transition focus-ring min-h-[44px]',
                 active
-                  ? 'bg-blue-100 border-2 border-blue-400 text-slate-900'
-                  : 'bg-white border border-slate-200 hover:bg-slate-50 text-slate-800'
+                  ? 'bg-brand-50 border border-brand-300 text-earth-800'
+                  : 'bg-white border border-warm-200 hover:bg-warm-50 text-earth-800',
               )}
             >
-              <span>{done ? '✅ ' : ''}{emp.prenom} {emp.nom}</span>
-              <span className="block text-xs text-slate-500 mt-0.5">
-                {labelEtape(etapeKey)}
-              </span>
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-warm-100 text-xs font-bold text-earth-700">
+                  {initials(emp.prenom, emp.nom)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold block truncate">
+                    {done ? '✅ ' : ''}{overdue ? '⚠️ ' : ''}{emp.prenom} {emp.nom}
+                  </span>
+                  <Badge className="mt-1">{labelEtape(etapeKey)}</Badge>
+                </div>
+              </div>
             </button>
-            <div className="flex gap-1 px-1 mt-0.5">
-              <button
-                type="button"
-                onClick={() => onEdit(emp)}
-                className="text-xs text-blue-600 hover:underline"
-              >
-                Modifier
-              </button>
-              <button
-                type="button"
-                onClick={() => onDelete(emp)}
-                className="text-xs text-red-600 hover:underline"
-              >
-                Supprimer
-              </button>
-            </div>
+            {(onEdit || onDelete) && (
+              <div className="flex gap-2 px-2 mt-0.5">
+                {onEdit && (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(emp)}
+                    className="text-xs text-brand-600 hover:underline focus-ring rounded"
+                  >
+                    Modifier
+                  </button>
+                )}
+                {onDelete && (
+                  <button
+                    type="button"
+                    onClick={() => onDelete(emp)}
+                    className="text-xs text-red-600 hover:underline focus-ring rounded"
+                  >
+                    Supprimer
+                  </button>
+                )}
+              </div>
+            )}
           </li>
         );
       })}

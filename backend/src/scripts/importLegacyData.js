@@ -15,7 +15,6 @@ import { ETAPE_KEYS, createEmptyEtapes } from '../constants/etapes.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LEGACY_DATA_DIRS = [
   path.resolve(__dirname, '../../data'),
-  path.resolve(__dirname, '../../../rh-ui/data'),
   path.resolve(__dirname, '../../../data'),
 ];
 
@@ -84,7 +83,7 @@ function loadMetaForEmployee(id, dossiersDir) {
   return parseMetaProperties(metaPath);
 }
 
-function buildEtapesFromMeta(meta, empStub, dossiersDir) {
+async function buildEtapesFromMeta(meta, empStub) {
   const etapes = createEmptyEtapes();
 
   for (const key of ETAPE_KEYS) {
@@ -95,7 +94,7 @@ function buildEtapesFromMeta(meta, empStub, dossiersDir) {
 
     let com = commentaire;
     if (!com) {
-      com = chargerCommentaireEtapeFichier(empStub, key);
+      com = await chargerCommentaireEtapeFichier(empStub, key);
     }
 
     etapes[key] = {
@@ -151,7 +150,7 @@ async function main() {
       base.etapeCourante = meta['etape.courante'];
     }
 
-    const etapes = buildEtapesFromMeta(meta, empStub, dossiersDir);
+    const etapes = await buildEtapesFromMeta(meta, empStub);
 
     const result = await upsertEmployeeFromLegacy({
       ...base,

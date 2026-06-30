@@ -7,14 +7,37 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "import-legacy": "node src/scripts/importLegacyData.js"
+    "import-legacy": "node src/scripts/importLegacyData.js",
+    "migrate:mongo": "node src/scripts/migrateMongoToPostgres.js",
+    "migrate:minio": "node src/scripts/migrateFilesToMinio.js",
+    "migrate:dossier-rh": "node src/scripts/migrateDossierRh.js",
+    "seed:admin": "node src/scripts/seedAdminUser.js",
+    "import:unc": "node src/scripts/importUncDossiers.js",
+    "import:pipeline": "node src/scripts/importPipeline.js",
+    "test:smoke": "node src/scripts/smokeTest.js",
+    "test:import": "node src/scripts/importPipelineTest.js",
+    "test:import-upload": "node src/scripts/importUploadTest.js",
+    "test:parcours": "node src/scripts/parcoursClassifierTest.js",
+    "test:file-classifier": "node src/scripts/fileCategoryClassifierTest.js",
+    "test:employee-validator": "node src/scripts/employeeValidatorTest.js",
+    "test:integration": "node src/scripts/smokeTest.js && node src/scripts/integrationStorageTest.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.750.0",
+    "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "express": "^4.21.0",
-    "mongodb": "^6.21.0",
+    "jsonwebtoken": "^9.0.2",
+    "mammoth": "^1.9.0",
     "multer": "^2.1.1",
+    "openai": "^4.77.0",
     "pdf-parse": "^2.4.5",
+    "pdfjs-dist": "^4.10.38",
+    "canvas": "^3.1.0",
+    "pg": "^8.13.1",
     "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "mongodb": "^6.21.0"
   }
 }

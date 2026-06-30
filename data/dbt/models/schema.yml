@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: stg_employees
+    description: Employés extraits du dernier snapshot MongoDB
+    columns:
+      - name: employee_id
+        tests: [unique, not_null]
+
+  - name: dim_employee_current
+    description: Employés courants SCD2
+    columns:
+      - name: employee_id
+        tests: [unique, not_null]
+
+  - name: fact_immigration_workflow
+    columns:
+      - name: employee_key
+        tests: [not_null]
+
+  - name: fact_document_compliance
+    columns:
+      - name: status
+        tests:
+          - accepted_values:
+              values: ['MANQUANT', 'EXPIRE', 'A_RENOUVELER', 'VALIDE']

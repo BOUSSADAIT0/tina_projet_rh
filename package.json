@@ -10,7 +10,15 @@
     "dev:backend": "npm --prefix backend run dev",
     "install:all": "npm --prefix backend install && npm --prefix frontend install",
     "build": "npm --prefix frontend run build",
-    "import:legacy": "npm --prefix backend run import-legacy"
+    "import:legacy": "npm --prefix backend run import-legacy",
+    "data:up": "docker compose --env-file docker.env up -d postgres minio minio-init",
+    "data:down": "docker compose --env-file docker.env down",
+    "docker:up": "docker compose --env-file docker.env up -d --build",
+    "docker:down": "docker compose --env-file docker.env down",
+    "docker:logs": "docker compose --env-file docker.env logs -f app",
+    "docker:app": "docker compose --env-file docker.env up -d --build app",
+    "data:export": "node data/scripts/export_mongodb.js",
+    "migrate:mongo": "npm --prefix backend run migrate:mongo"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

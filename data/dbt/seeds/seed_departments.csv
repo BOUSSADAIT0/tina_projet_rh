@@ -1,0 +1,6 @@
+department_id,department_name,location_id,cost_center
+DEPT_RH,Ressources Humaines,LOC_PARIS,CC100
+DEPT_BTP,Chantiers BTP,LOC_MARSEILLE,CC200
+DEPT_FIN,Finance,LOC_PARIS,CC300
+DEPT_IT,Informatique,LOC_PARIS,CC400
+DEPT_COM,Commercial,LOC_LYON,CC500

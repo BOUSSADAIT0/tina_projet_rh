@@ -1,23 +1,34 @@
-import { getCollection } from '../db/database.js';
+import { query } from '../db/database.js';
+import {
+  fetchEmployeeById,
+  fetchAllEmployeeRows,
+  assembleEmployee,
+  persistTitulaire,
+} from '../db/employeeRepository.js';
 import {
   createDefaultDocuments,
   computeDocumentStatus,
-  computeTitreSejourStatus,
+  computePieceIdentiteStatus,
+  IDENTITY_DOC_KEYS,
   STATUS,
   labelDocument,
 } from '../constants/documents.js';
 import {
   copierEtapeVersTitulaire,
+  copierDossierCategoryVersTitulaire,
   listerDocumentsTitulaire,
+  moveDocumentTitulaireFile,
 } from './storageService.js';
+import { DOSSIER_CATEGORIES } from '../constants/dossierCategories.js';
+import path from 'path';
+import { safeFilename } from './storage/objectKeys.js';
+import { provisionTitulairePortalAccount, syncTitulaireUserEmail } from './authService.js';
 
-const COLLECTION = 'employees';
-
-function toClient(doc) {
-  if (!doc) return null;
-  const { _id, ...rest } = doc;
-  return rest;
-}
+const IDENTITY_CATEGORY_BY_TYPE = {
+  TITRE_SEJOUR: 'AUTORISATION_TRAVAIL',
+  CNI: 'CNI',
+  PASSEPORT: 'PASSEPORT',
+};
 
 function buildSearchBlob(emp) {
   return `${emp.prenom} ${emp.nom} ${emp.poste || ''} ${emp.nationalite || ''}`.toLowerCase();
@@ -27,12 +38,75 @@ function isTitulaireEligible(emp) {
   return emp?.etapes?.TITRE_SEJOUR?.done === true;
 }
 
-export function createTitulaireData() {
+function emptyPieceIdentite() {
+  return {
+    numero: '',
+    typeLabel: '',
+    dateDelivrance: null,
+    dateExpiration: null,
+  };
+}
+
+export function normalizeTitulaireIdentity(titulaire) {
+  const typePieceIdentite = IDENTITY_DOC_KEYS.includes(titulaire.typePieceIdentite)
+    ? titulaire.typePieceIdentite
+    : 'TITRE_SEJOUR';
+
+  let pieceIdentite = titulaire.pieceIdentite;
+  if (!pieceIdentite && titulaire.titreSejour) {
+    pieceIdentite = {
+      numero: titulaire.titreSejour.numero || '',
+      typeLabel: titulaire.titreSejour.type || '',
+      dateDelivrance: titulaire.titreSejour.dateDelivrance || null,
+      dateExpiration: titulaire.titreSejour.dateExpiration || null,
+    };
+  }
+  if (!pieceIdentite) {
+    const doc = titulaire.documents?.find((d) => d.key === typePieceIdentite);
+    pieceIdentite = {
+      numero: doc?.docNumero || '',
+      typeLabel: doc?.docType || '',
+      dateDelivrance: doc?.dateDelivrance || null,
+      dateExpiration: doc?.dateExpiration || null,
+    };
+  }
+
+  const titreSejour = {
+    numero: pieceIdentite.numero || '',
+    type: pieceIdentite.typeLabel || '',
+    dateDelivrance: pieceIdentite.dateDelivrance || null,
+    dateExpiration: pieceIdentite.dateExpiration || null,
+  };
+
+  return {
+    ...titulaire,
+    typePieceIdentite,
+    pieceIdentite,
+    titreSejour,
+  };
+}
+
+export function resolvePrimaryIdentity(titulaire) {
+  const normalized = normalizeTitulaireIdentity(titulaire);
+  const docKey = normalized.typePieceIdentite || 'TITRE_SEJOUR';
+  const doc = normalized.documents?.find((d) => d.key === docKey) || null;
+  return {
+    docKey,
+    pieceIdentite: normalized.pieceIdentite,
+    document: doc,
+  };
+}
+
+export function createTitulaireData(typePieceIdentite = 'TITRE_SEJOUR') {
+  const type = IDENTITY_DOC_KEYS.includes(typePieceIdentite) ? typePieceIdentite : 'TITRE_SEJOUR';
+  const pieceIdentite = emptyPieceIdentite();
   return {
     dateEmbauche: null,
     typeContrat: null,
     photo: null,
     permisRequis: false,
+    typePieceIdentite: type,
+    pieceIdentite,
     titreSejour: {
       numero: '',
       type: '',
@@ -44,44 +118,88 @@ export function createTitulaireData() {
   };
 }
 
-export async function initTitulaire(emp, { copyFiles = true } = {}) {
+async function copyIdentityFile(emp, typePieceIdentite) {
+  const docKey = typePieceIdentite || 'TITRE_SEJOUR';
+
+  if (docKey === 'TITRE_SEJOUR') {
+    const fromEtape = await copierEtapeVersTitulaire(emp, 'TITRE_SEJOUR', 'TITRE_SEJOUR');
+    if (fromEtape) return { docKey, fichier: fromEtape };
+    const fromDossier = await copierDossierCategoryVersTitulaire(
+      emp, 'AUTORISATION_TRAVAIL', 'TITRE_SEJOUR',
+    );
+    if (fromDossier) return { docKey, fichier: fromDossier };
+    return null;
+  }
+
+  const categoryKey = IDENTITY_CATEGORY_BY_TYPE[docKey];
+  const fromDossier = await copierDossierCategoryVersTitulaire(emp, categoryKey, docKey);
+  if (fromDossier) return { docKey, fichier: fromDossier };
+  return null;
+}
+
+export async function initTitulaire(emp, { copyFiles = true, typePieceIdentite = 'TITRE_SEJOUR' } = {}) {
   if (!isTitulaireEligible(emp)) return null;
   if (emp.titulaire) return emp.titulaire;
 
-  const titulaire = createTitulaireData();
+  const titulaire = createTitulaireData(typePieceIdentite);
 
   if (copyFiles) {
-    const fichier = copierEtapeVersTitulaire(emp, 'TITRE_SEJOUR', 'TITRE_SEJOUR');
-    if (fichier) {
-      const doc = titulaire.documents.find((d) => d.key === 'TITRE_SEJOUR');
-      if (doc) doc.fichier = fichier;
+    const copied = await copyIdentityFile(emp, typePieceIdentite);
+    if (copied) {
+      const doc = titulaire.documents.find((d) => d.key === copied.docKey);
+      if (doc) doc.fichier = copied.fichier;
     }
   }
 
-  const col = getCollection(COLLECTION);
-  await col.updateOne(
-    { id: emp.id },
-    { $set: { titulaire, updatedAt: new Date().toISOString() } },
-  );
+  await persistTitulaire(emp.id, titulaire);
+  await query('UPDATE employees SET status = $2, updated_at = NOW() WHERE id = $1', [emp.id, 'ACTIVE']);
+
+  try {
+    await provisionTitulairePortalAccount(emp.id);
+  } catch (err) {
+    console.warn(`Compte portail titulaire non créé pour employé ${emp.id}:`, err.message);
+  }
 
   return titulaire;
 }
 
-function syncDocumentsFromDisk(emp, titulaire) {
-  const documents = titulaire.documents.map((doc) => {
-    const files = listerDocumentsTitulaire(emp, doc.key);
-    const fichier = doc.fichier && files.includes(doc.fichier)
+async function syncDocumentsFromDisk(emp, titulaire) {
+  const documents = [];
+  for (const doc of titulaire.documents) {
+    const fichiers = await listerDocumentsTitulaire(emp, doc.key);
+    const fichier = doc.fichier && fichiers.includes(doc.fichier)
       ? doc.fichier
-      : (files[0] || null);
-    return { ...doc, fichier };
-  });
+      : (fichiers[fichiers.length - 1] || fichiers[0] || null);
+    documents.push({ ...doc, fichier, fichiers });
+  }
   return { ...titulaire, documents };
 }
 
-function enrichDocuments(emp, titulaire) {
-  const synced = syncDocumentsFromDisk(emp, titulaire);
+function syncIdentityDocDates(titulaire) {
+  const { docKey, pieceIdentite } = resolvePrimaryIdentity(titulaire);
+  const documents = [...(titulaire.documents || [])];
+  const idx = documents.findIndex((d) => d.key === docKey);
+  if (idx >= 0) {
+    documents[idx] = {
+      ...documents[idx],
+      dateDelivrance: pieceIdentite.dateDelivrance || documents[idx].dateDelivrance,
+      dateExpiration: pieceIdentite.dateExpiration || documents[idx].dateExpiration,
+      docNumero: pieceIdentite.numero || documents[idx].docNumero,
+      docType: pieceIdentite.typeLabel || documents[idx].docType,
+    };
+  }
+  return { ...titulaire, documents };
+}
+
+async function enrichDocuments(emp, titulaire) {
+  let synced = normalizeTitulaireIdentity(await syncDocumentsFromDisk(emp, titulaire));
+  synced = syncIdentityDocDates(synced);
+
   const documents = synced.documents.map((doc) => {
-    const computed = computeDocumentStatus(doc, { permisRequis: synced.permisRequis });
+    const computed = computeDocumentStatus(doc, {
+      permisRequis: synced.permisRequis,
+      nationalite: emp.nationalite,
+    });
     return {
       ...doc,
       label: labelDocument(doc.key, doc.label),
@@ -91,7 +209,8 @@ function enrichDocuments(emp, titulaire) {
     };
   });
 
-  const titreStatus = computeTitreSejourStatus(synced.titreSejour);
+  const identityStatus = computePieceIdentiteStatus(synced.pieceIdentite);
+  const primaryDocKey = synced.typePieceIdentite;
 
   let expires = 0;
   let aRenouveler = 0;
@@ -99,30 +218,35 @@ function enrichDocuments(emp, titulaire) {
 
   for (const doc of documents) {
     if (doc.ignored) continue;
+    if (IDENTITY_DOC_KEYS.includes(doc.key) && doc.key !== primaryDocKey) continue;
     if (doc.status === STATUS.EXPIRE) expires += 1;
     else if (doc.status === STATUS.A_RENOUVELER) aRenouveler += 1;
     else if (doc.status === STATUS.MANQUANT) manquants += 1;
   }
 
   let alertLevel = STATUS.VALIDE;
-  if (titreStatus.status === STATUS.EXPIRE || expires > 0) alertLevel = STATUS.EXPIRE;
-  else if (titreStatus.status === STATUS.A_RENOUVELER || aRenouveler > 0) alertLevel = STATUS.A_RENOUVELER;
-  else if (titreStatus.status === STATUS.MANQUANT || manquants > 0) alertLevel = STATUS.MANQUANT;
+  if (identityStatus.status === STATUS.EXPIRE || expires > 0) alertLevel = STATUS.EXPIRE;
+  else if (identityStatus.status === STATUS.A_RENOUVELER || aRenouveler > 0) {
+    alertLevel = STATUS.A_RENOUVELER;
+  } else if (identityStatus.status === STATUS.MANQUANT || manquants > 0) {
+    alertLevel = STATUS.MANQUANT;
+  }
 
   return {
     ...synced,
     documents,
-    _titreStatus: titreStatus,
+    _titreStatus: identityStatus,
+    _identityStatus: identityStatus,
     _alertes: { expires, aRenouveler, manquants },
     _alertLevel: alertLevel,
   };
 }
 
-export function enrichTitulaireEmployee(emp) {
+export async function enrichTitulaireEmployee(emp) {
   if (!emp?.titulaire) return emp;
   return {
     ...emp,
-    titulaire: enrichDocuments(emp, emp.titulaire),
+    titulaire: await enrichDocuments(emp, emp.titulaire),
   };
 }
 
@@ -130,49 +254,18 @@ async function ensureTitulaire(emp) {
   if (!isTitulaireEligible(emp)) return null;
   if (!emp.titulaire) {
     await initTitulaire(emp);
-    const refreshed = await getCollection(COLLECTION).findOne({ id: emp.id });
-    return toClient(refreshed);
+    return fetchEmployeeById(emp.id);
   }
   return emp;
 }
 
-export async function listTitulaires(query = '', filtre = '') {
-  const col = getCollection(COLLECTION);
-  const all = await col.find().sort({ nom: 1, prenom: 1 }).toArray();
-
-  const q = String(query || '').trim().toLowerCase();
-  let results = [];
-
-  for (const raw of all) {
-    if (!isTitulaireEligible(raw)) continue;
-
-    let emp = toClient(raw);
-    emp = await ensureTitulaire(emp);
-    if (!emp?.titulaire) continue;
-
-    emp = enrichTitulaireEmployee(emp);
-
-    if (q && !buildSearchBlob(emp).includes(q)) continue;
-
-    if (filtre) {
-      const t = emp.titulaire;
-      const match = matchesFiltre(t, filtre);
-      if (!match) continue;
-    }
-
-    results.push(emp);
-  }
-
-  return results;
-}
-
 function matchesFiltre(titulaire, filtre) {
-  const titre = titulaire._titreStatus;
+  const identity = titulaire._identityStatus || titulaire._titreStatus;
   switch (filtre) {
     case 'titre_expire':
-      return titre?.status === STATUS.EXPIRE;
+      return identity?.status === STATUS.EXPIRE;
     case 'titre_bientot':
-      return titre?.status === STATUS.A_RENOUVELER;
+      return identity?.status === STATUS.A_RENOUVELER;
     case 'docs_manquants':
       return titulaire._alertes?.manquants > 0;
     case 'docs_expires':
@@ -190,80 +283,140 @@ function matchesFiltre(titulaire, filtre) {
   }
 }
 
-export async function getTitulaireById(id) {
-  const col = getCollection(COLLECTION);
-  const raw = await col.findOne({ id: Number(id) });
-  if (!raw) return null;
+function applyPieceIdentiteUpdate(titulaire, pieceData, typePieceIdentite) {
+  const next = normalizeTitulaireIdentity(titulaire);
+  if (typePieceIdentite && IDENTITY_DOC_KEYS.includes(typePieceIdentite)) {
+    next.typePieceIdentite = typePieceIdentite;
+  }
 
-  let emp = toClient(raw);
+  if (pieceData) {
+    next.pieceIdentite = {
+      ...next.pieceIdentite,
+      ...pieceData,
+      typeLabel: pieceData.typeLabel ?? pieceData.type ?? next.pieceIdentite.typeLabel,
+    };
+    next.titreSejour = {
+      numero: next.pieceIdentite.numero || '',
+      type: next.pieceIdentite.typeLabel || '',
+      dateDelivrance: next.pieceIdentite.dateDelivrance || null,
+      dateExpiration: next.pieceIdentite.dateExpiration || null,
+    };
+  }
+
+  const docKey = next.typePieceIdentite;
+  const identityDoc = next.documents.find((d) => d.key === docKey);
+  if (identityDoc && pieceData) {
+    if (pieceData.dateExpiration !== undefined) identityDoc.dateExpiration = pieceData.dateExpiration;
+    if (pieceData.dateDelivrance !== undefined) identityDoc.dateDelivrance = pieceData.dateDelivrance;
+    if (pieceData.numero !== undefined) identityDoc.docNumero = pieceData.numero;
+    if (pieceData.typeLabel !== undefined || pieceData.type !== undefined) {
+      identityDoc.docType = pieceData.typeLabel ?? pieceData.type ?? '';
+    }
+  }
+
+  return next;
+}
+
+export async function listTitulaires(q = '', filtre = '') {
+  const rows = await fetchAllEmployeeRows();
+  const queryStr = String(q || '').trim().toLowerCase();
+  const results = [];
+
+  for (const row of rows) {
+    let emp = await assembleEmployee(row);
+    if (!isTitulaireEligible(emp)) continue;
+
+    emp = await ensureTitulaire(emp);
+    if (!emp?.titulaire) continue;
+
+    emp = await enrichTitulaireEmployee(emp);
+
+    if (queryStr && !buildSearchBlob(emp).includes(queryStr)) continue;
+    if (filtre && !matchesFiltre(emp.titulaire, filtre)) continue;
+
+    results.push(emp);
+  }
+
+  return results;
+}
+
+export async function getTitulaireById(id) {
+  let emp = await fetchEmployeeById(id);
+  if (!emp) return null;
   if (!isTitulaireEligible(emp)) return null;
 
   emp = await ensureTitulaire(emp);
-  return enrichTitulaireEmployee(emp);
+  return await enrichTitulaireEmployee(emp);
 }
 
 export async function updateTitulaire(id, data) {
-  const col = getCollection(COLLECTION);
-  const raw = await col.findOne({ id: Number(id) });
-  if (!raw) return { error: 'Employé introuvable', status: 404 };
-  if (!isTitulaireEligible(raw)) return { error: 'Salarié non éligible au module titulaire', status: 400 };
+  let emp = await fetchEmployeeById(id);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
+  if (!isTitulaireEligible(emp)) return { error: 'Salarié non éligible au module titulaire', status: 400 };
 
-  let emp = toClient(raw);
   emp = await ensureTitulaire(emp);
-
-  const titulaire = { ...emp.titulaire };
+  let titulaire = normalizeTitulaireIdentity({ ...emp.titulaire });
 
   if (data.dateEmbauche !== undefined) titulaire.dateEmbauche = data.dateEmbauche || null;
   if (data.typeContrat !== undefined) titulaire.typeContrat = data.typeContrat || null;
   if (data.permisRequis !== undefined) titulaire.permisRequis = Boolean(data.permisRequis);
   if (data.photo !== undefined) titulaire.photo = data.photo;
 
-  if (data.prenom !== undefined || data.nom !== undefined || data.nationalite !== undefined || data.poste !== undefined) {
-    const profileUpdate = {};
-    if (data.prenom !== undefined) profileUpdate.prenom = data.prenom;
-    if (data.nom !== undefined) profileUpdate.nom = data.nom;
-    if (data.nationalite !== undefined) profileUpdate.nationalite = data.nationalite;
-    if (data.poste !== undefined) profileUpdate.poste = data.poste;
-    await col.updateOne(
-      { id: Number(id) },
-      { $set: { ...profileUpdate, updatedAt: new Date().toISOString() } },
+  if (
+    data.prenom !== undefined || data.nom !== undefined || data.nationalite !== undefined
+    || data.poste !== undefined || data.departmentId !== undefined || data.hireDate !== undefined
+    || data.terminationDate !== undefined || data.dossierStatus !== undefined
+    || data.email !== undefined || data.telephone !== undefined
+  ) {
+    await query(
+      `UPDATE employees SET
+        prenom = COALESCE($2, prenom),
+        nom = COALESCE($3, nom),
+        nationalite = COALESCE($4, nationalite),
+        poste = COALESCE($5, poste),
+        department_id = COALESCE($6, department_id),
+        hire_date = COALESCE($7, hire_date),
+        termination_date = COALESCE($8, termination_date),
+        dossier_status = COALESCE($9, dossier_status),
+        email = COALESCE($10, email),
+        telephone = COALESCE($11, telephone),
+        updated_at = NOW()
+       WHERE id = $1`,
+      [
+        Number(id),
+        data.prenom !== undefined ? data.prenom : null,
+        data.nom !== undefined ? data.nom : null,
+        data.nationalite !== undefined ? data.nationalite : null,
+        data.poste !== undefined ? data.poste : null,
+        data.departmentId !== undefined ? data.departmentId : null,
+        data.hireDate !== undefined ? data.hireDate : null,
+        data.terminationDate !== undefined ? data.terminationDate : null,
+        data.dossierStatus !== undefined ? data.dossierStatus : null,
+        data.email !== undefined ? data.email : null,
+        data.telephone !== undefined ? data.telephone : null,
+      ],
     );
   }
 
-  if (data.titreSejour) {
-    titulaire.titreSejour = {
-      ...titulaire.titreSejour,
-      ...data.titreSejour,
-    };
-    const titreDoc = titulaire.documents.find((d) => d.key === 'TITRE_SEJOUR');
-    if (titreDoc) {
-      if (data.titreSejour.dateExpiration !== undefined) {
-        titreDoc.dateExpiration = data.titreSejour.dateExpiration;
-      }
-      if (data.titreSejour.dateDelivrance !== undefined) {
-        titreDoc.dateDelivrance = data.titreSejour.dateDelivrance;
-      }
-    }
+  const pieceData = data.pieceIdentite || data.titreSejour;
+  if (pieceData || data.typePieceIdentite) {
+    titulaire = applyPieceIdentiteUpdate(titulaire, pieceData, data.typePieceIdentite);
   }
 
-  await col.updateOne(
-    { id: Number(id) },
-    { $set: { titulaire, updatedAt: new Date().toISOString() } },
-  );
+  await persistTitulaire(Number(id), titulaire);
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
 
   return { data: await getTitulaireById(id) };
 }
 
 export async function updateDocument(id, docKey, payload) {
-  const col = getCollection(COLLECTION);
-  const raw = await col.findOne({ id: Number(id) });
-  if (!raw) return { error: 'Employé introuvable', status: 404 };
+  let emp = await fetchEmployeeById(id);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
 
-  let emp = toClient(raw);
   emp = await ensureTitulaire(emp);
   if (!emp?.titulaire) return { error: 'Titulaire introuvable', status: 404 };
 
-  const titulaire = { ...emp.titulaire };
+  let titulaire = normalizeTitulaireIdentity({ ...emp.titulaire });
   const documents = [...titulaire.documents];
   const idx = documents.findIndex((d) => d.key === docKey);
   if (idx < 0) return { error: 'Document introuvable', status: 404 };
@@ -276,32 +429,27 @@ export async function updateDocument(id, docKey, payload) {
   documents[idx] = doc;
   titulaire.documents = documents;
 
-  if (docKey === 'TITRE_SEJOUR') {
-    titulaire.titreSejour = {
-      ...titulaire.titreSejour,
-      ...(payload.dateDelivrance !== undefined ? { dateDelivrance: payload.dateDelivrance || null } : {}),
-      ...(payload.dateExpiration !== undefined ? { dateExpiration: payload.dateExpiration || null } : {}),
-    };
+  if (IDENTITY_DOC_KEYS.includes(docKey) && docKey === titulaire.typePieceIdentite) {
+    titulaire = applyPieceIdentiteUpdate(titulaire, {
+      dateDelivrance: doc.dateDelivrance,
+      dateExpiration: doc.dateExpiration,
+    });
   }
 
-  await col.updateOne(
-    { id: Number(id) },
-    { $set: { titulaire, updatedAt: new Date().toISOString() } },
-  );
+  await persistTitulaire(Number(id), titulaire);
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
 
   return { data: await getTitulaireById(id) };
 }
 
 export async function applyDocumentExtraction(id, docKey, extraction, { overwrite = true } = {}) {
-  const col = getCollection(COLLECTION);
-  const raw = await col.findOne({ id: Number(id) });
-  if (!raw) return { error: 'Employé introuvable', status: 404 };
+  let emp = await fetchEmployeeById(id);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
 
-  let emp = toClient(raw);
   emp = await ensureTitulaire(emp);
   if (!emp?.titulaire) return { error: 'Titulaire introuvable', status: 404 };
 
-  const titulaire = { ...emp.titulaire };
+  let titulaire = normalizeTitulaireIdentity({ ...emp.titulaire });
   const documents = [...titulaire.documents];
   const idx = documents.findIndex((d) => d.key === docKey);
   if (idx < 0) return { error: 'Document introuvable', status: 404 };
@@ -321,16 +469,12 @@ export async function applyDocumentExtraction(id, docKey, extraction, { overwrit
   documents[idx] = doc;
   titulaire.documents = documents;
 
-  if (docKey === 'TITRE_SEJOUR') {
-    titulaire.titreSejour = { ...titulaire.titreSejour };
-    if (updates.dateDelivrance) titulaire.titreSejour.dateDelivrance = updates.dateDelivrance;
-    if (updates.dateExpiration) titulaire.titreSejour.dateExpiration = updates.dateExpiration;
+  if (IDENTITY_DOC_KEYS.includes(docKey) && docKey === titulaire.typePieceIdentite) {
+    titulaire = applyPieceIdentiteUpdate(titulaire, updates);
   }
 
-  await col.updateOne(
-    { id: Number(id) },
-    { $set: { titulaire, updatedAt: new Date().toISOString() } },
-  );
+  await persistTitulaire(Number(id), titulaire);
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
 
   return {
     data: await getTitulaireById(id),
@@ -339,13 +483,10 @@ export async function applyDocumentExtraction(id, docKey, extraction, { overwrit
 }
 
 export async function addCustomDocument(id, label) {
-  const col = getCollection(COLLECTION);
-  const raw = await col.findOne({ id: Number(id) });
-  if (!raw) return { error: 'Employé introuvable', status: 404 };
+  let emp = await fetchEmployeeById(id);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
 
-  let emp = toClient(raw);
   emp = await ensureTitulaire(emp);
-
   const key = `custom_${Date.now()}`;
   const titulaire = { ...emp.titulaire };
   titulaire.documents = [
@@ -353,10 +494,8 @@ export async function addCustomDocument(id, label) {
     { key, label: String(label).trim() || 'Document', dateDelivrance: null, dateExpiration: null, fichier: null },
   ];
 
-  await col.updateOne(
-    { id: Number(id) },
-    { $set: { titulaire, updatedAt: new Date().toISOString() } },
-  );
+  await persistTitulaire(Number(id), titulaire);
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
 
   return { data: await getTitulaireById(id) };
 }
@@ -366,22 +505,87 @@ export async function removeCustomDocument(id, docKey) {
     return { error: 'Seuls les documents personnalisés peuvent être supprimés', status: 400 };
   }
 
-  const col = getCollection(COLLECTION);
-  const raw = await col.findOne({ id: Number(id) });
-  if (!raw) return { error: 'Employé introuvable', status: 404 };
+  let emp = await fetchEmployeeById(id);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
 
-  let emp = toClient(raw);
   emp = await ensureTitulaire(emp);
-
   const titulaire = { ...emp.titulaire };
   titulaire.documents = titulaire.documents.filter((d) => d.key !== docKey);
 
-  await col.updateOne(
-    { id: Number(id) },
-    { $set: { titulaire, updatedAt: new Date().toISOString() } },
-  );
+  await query('DELETE FROM titulaire_documents WHERE employee_id = $1 AND doc_key = $2', [Number(id), docKey]);
+  await persistTitulaire(Number(id), titulaire);
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
 
   return { data: await getTitulaireById(id) };
+}
+
+export function getDossierCategoryForDocKey(docKey) {
+  return DOSSIER_CATEGORIES.find((c) => c.mapsToDocKey === docKey)?.key || null;
+}
+
+function uniqueDestFilename(existingNames, filename) {
+  const safe = safeFilename(filename);
+  if (!existingNames.includes(safe)) return safe;
+  const ext = path.extname(safe);
+  const base = path.basename(safe, ext);
+  let n = 2;
+  while (existingNames.includes(`${base}_${n}${ext}`)) n += 1;
+  return `${base}_${n}${ext}`;
+}
+
+export async function moveTitulaireDocument(id, { fromDocKey, toDocKey, filename }) {
+  let emp = await fetchEmployeeById(id);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
+
+  emp = await ensureTitulaire(emp);
+  if (!emp?.titulaire) return { error: 'Titulaire introuvable', status: 404 };
+
+  if (!fromDocKey || !toDocKey || !filename) {
+    return { error: 'Paramètres de déplacement invalides', status: 400 };
+  }
+  if (fromDocKey === toDocKey) {
+    return { error: 'La carte source et la destination doivent être différentes', status: 400 };
+  }
+
+  const titulaire = normalizeTitulaireIdentity({ ...emp.titulaire });
+  const fromIdx = titulaire.documents.findIndex((d) => d.key === fromDocKey);
+  const toIdx = titulaire.documents.findIndex((d) => d.key === toDocKey);
+  if (fromIdx < 0 || toIdx < 0) {
+    return { error: 'Type de document introuvable', status: 404 };
+  }
+
+  const sourceFiles = await listerDocumentsTitulaire(emp, fromDocKey);
+  if (!sourceFiles.includes(filename)) {
+    return { error: 'Fichier introuvable dans la carte source', status: 404 };
+  }
+
+  const destFiles = await listerDocumentsTitulaire(emp, toDocKey);
+  const destName = uniqueDestFilename(destFiles, filename);
+
+  const { filename: movedName } = await moveDocumentTitulaireFile(
+    emp, fromDocKey, toDocKey, filename, destName,
+  );
+
+  const remainingSource = await listerDocumentsTitulaire(emp, fromDocKey);
+  const fromDoc = { ...titulaire.documents[fromIdx] };
+  if (fromDoc.fichier === filename) {
+    fromDoc.fichier = remainingSource[remainingSource.length - 1] || remainingSource[0] || null;
+  }
+  titulaire.documents[fromIdx] = fromDoc;
+
+  const toDoc = { ...titulaire.documents[toIdx], fichier: movedName };
+  titulaire.documents[toIdx] = toDoc;
+
+  await persistTitulaire(Number(id), titulaire);
+  await query('UPDATE employees SET updated_at = NOW() WHERE id = $1', [Number(id)]);
+
+  return {
+    data: await getTitulaireById(id),
+    movedFilename: movedName,
+    fromDocKey,
+    toDocKey,
+    sourceFilename: filename,
+  };
 }
 
 export async function setDocumentFile(id, docKey, filename) {
@@ -390,6 +594,24 @@ export async function setDocumentFile(id, docKey, filename) {
 
 export async function setPhoto(id, filename) {
   return updateTitulaire(id, { photo: filename });
+}
+
+export async function updateSelfServiceProfile(employeeId, { email, telephone }) {
+  let emp = await fetchEmployeeById(employeeId);
+  if (!emp) return { error: 'Employé introuvable', status: 404 };
+  if (!isTitulaireEligible(emp)) {
+    return { error: 'Salarié non éligible au module titulaire', status: 400 };
+  }
+
+  emp = await ensureTitulaire(emp);
+
+  await query(
+    `UPDATE employees SET email = $2, telephone = $3, updated_at = NOW() WHERE id = $1`,
+    [Number(employeeId), String(email).trim(), String(telephone).trim()],
+  );
+  await syncTitulaireUserEmail(employeeId, email);
+
+  return { data: await getTitulaireById(employeeId) };
 }
 
 export async function computeStats() {
@@ -406,8 +628,9 @@ export async function computeStats() {
 
   for (const emp of titulaires) {
     const t = emp.titulaire;
-    if (t._titreStatus?.status === STATUS.EXPIRE) stats.titresExpires += 1;
-    if (t._titreStatus?.status === STATUS.A_RENOUVELER) stats.titresBientot += 1;
+    const identity = t._identityStatus || t._titreStatus;
+    if (identity?.status === STATUS.EXPIRE) stats.titresExpires += 1;
+    if (identity?.status === STATUS.A_RENOUVELER) stats.titresBientot += 1;
     stats.documentsManquants += t._alertes?.manquants || 0;
     stats.documentsExpires += t._alertes?.expires || 0;
 

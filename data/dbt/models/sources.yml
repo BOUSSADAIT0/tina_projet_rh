@@ -1,0 +1,24 @@
+version: 2
+
+sources:
+  - name: core
+    description: Dimensions pré-chargées par DDL init
+    schema: core
+    tables:
+      - name: dim_date
+      - name: dim_location
+      - name: dim_department
+      - name: dim_job
+      - name: dim_training
+      - name: dim_candidate
+
+  - name: raw
+    description: Landing zone Airflow
+    schema: raw
+    tables:
+      - name: employees_snapshot
+      - name: oltp_employees
+      - name: oltp_workflow_steps
+      - name: oltp_titulaire_documents
+      - name: oltp_dossier_categories
+      - name: oltp_dossier_files

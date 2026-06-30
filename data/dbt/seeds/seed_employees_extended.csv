@@ -1,0 +1,9 @@
+employee_id,first_name,last_name,birth_date,gender,nationality,hire_date,termination_date,job_id,department_id,status
+101,Jean,Dupont,1985-03-15,M,Française,2019-01-10,,JOB_CHEF_CHANTIER,DEPT_BTP,ACTIVE
+102,Fatima,Benali,1992-07-22,F,Algérienne,2021-06-01,,JOB_ASSISTANT,DEPT_RH,ACTIVE
+103,Thomas,Leroy,1988-11-30,M,Française,2018-09-15,,JOB_DEV,DEPT_IT,ACTIVE
+104,Amina,Diallo,1995-02-08,F,Sénégalaise,2022-03-20,,JOB_OUVRIER,DEPT_BTP,ACTIVE
+105,Claire,Martin,1990-12-01,F,Française,2017-04-05,2024-11-30,JOB_COMPTABLE,DEPT_FIN,TERMINATED
+106,Pierre,Moreau,1983-05-18,M,Française,2016-02-01,,JOB_RH,DEPT_RH,ACTIVE
+107,Sarah,Petit,1998-09-25,F,Française,2023-01-15,,JOB_ASSISTANT,DEPT_COM,ACTIVE
+108,Youssef,Kaci,1991-04-12,M,Marocaine,2020-08-01,,JOB_OUVRIER,DEPT_BTP,ACTIVE
